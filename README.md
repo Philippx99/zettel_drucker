@@ -1,0 +1,51 @@
+# Zettel-Drucker
+
+Bon-Zettel für den **Epson TM-T70II** (80 mm Thermopapier, ESC/POS): Einkaufslisten, To-do-Listen zum Abhaken, Notizen und ein **Scherzbon-Generator** (Parodie-Lokal „McDummy's", alles erfunden).
+
+## Dateien
+
+| Datei | Zweck |
+| --- | --- |
+| `zettel_drucker_gui.py` | Fenster-Programm (tkinter), kein Browser nötig. Wird zur `.exe`. |
+| `zettel_drucker.py` | Druck-Logik (ESC/POS) + kleine Web-Version für andere PCs oder das Handy im LAN |
+| `tm_t70_simulator.py` | Drucker-Simulator zum Testen ohne Papier (Port 9100, Web-Ansicht auf Port 8080) |
+| `exe_bauen.bat` | Baut `ZettelDrucker.exe` mit PyInstaller |
+
+## Schnellstart
+
+Python 3 installieren (unter Windows ist tkinter dabei), dann:
+
+```
+python zettel_drucker_gui.py
+```
+
+Oben im Fenster den Drucker wählen:
+
+- **Windows-Drucker (USB):** der in Windows installierte Epson-Treiber. Die Daten gehen als RAW direkt an den Drucker.
+- **Netzwerk (IP):** Drucker mit Netzwerkkarte, Port 9100.
+
+### Als .exe
+
+`exe_bauen.bat` doppelklicken. Danach liegt `ZettelDrucker.exe` im Ordner (Doppelklick zum Starten). Die `.exe` selbst gehört nicht ins Repo (siehe `.gitignore`).
+
+### Web-Version
+
+```
+python zettel_drucker.py --windows-printer "EPSON TM-T70II Receipt5"
+```
+
+Dann `http://localhost:8000` öffnen (von anderen Geräten im LAN: `http://<PC-IP>:8000`). Namen der Drucker anzeigen: `python zettel_drucker.py --list-printers`.
+
+### Ohne Drucker testen
+
+```
+python tm_t70_simulator.py --demo
+```
+
+Ansicht der gedruckten Bons: `http://localhost:8080`. Im Zettel-Drucker dann „Netzwerk (IP)" mit `127.0.0.1` und Port `9100` wählen.
+
+## Hinweise
+
+- Zeichensatz: Das Programm schickt CP858 und die internationale Zeichentabelle „USA" mit, damit Umlaute, `€` und `[ ]` richtig gedruckt werden.
+- Papierbreite: 42 Zeichen pro Zeile (80 mm). Wenn rechts etwas fehlt, die Druckbreite im TM-T70II Utility prüfen.
+- Der Scherzbon ist eine Parodie: erfundener Laden, erfundene Adresse und Steuernummer, und auf jedem Bon steht „SCHERZBON - KEIN ECHTER BELEG". Er ist nicht dafür gedacht, als echter Beleg verwendet zu werden.

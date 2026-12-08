@@ -1,0 +1,6 @@
+dist/
+build/
+*.spec
+ZettelDrucker.exe
+__pycache__/
+*.pyc
