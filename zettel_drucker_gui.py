@@ -190,7 +190,7 @@ class App(tk.Tk):
         ttk.Label(f, text="Titel (optional)").pack(anchor="w", pady=(8, 0))
         self.title_var = tk.StringVar()
         ttk.Entry(f, textvariable=self.title_var).pack(fill="x")
-        ttk.Label(f, text="Inhalt (eine Zeile = ein Eintrag; Zeile mit : am Ende = Überschrift)"
+        ttk.Label(f, text="Inhalt: Einträge zeilenweise; Tabelle mit | zwischen den Spalten"
                   ).pack(anchor="w", pady=(8, 0))
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True)
