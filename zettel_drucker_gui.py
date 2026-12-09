@@ -254,10 +254,12 @@ class App(tk.Tk):
         opts.pack(fill="x", pady=(6, 0))
         self.tab_head = tk.BooleanVar(value=True)
         self.tab_border = tk.BooleanVar(value=True)
+        self.tab_row_lines = tk.BooleanVar(value=False)
         self.tab_sum = tk.BooleanVar(value=False)
         self.tab_date = tk.BooleanVar(value=True)
         ttk.Checkbutton(opts, text="Erste Zeile = Kopfzeile", variable=self.tab_head).pack(side="left")
         ttk.Checkbutton(opts, text="Linien", variable=self.tab_border).pack(side="left", padx=10)
+        ttk.Checkbutton(opts, text="Linien zwischen Zeilen", variable=self.tab_row_lines).pack(side="left", padx=10)
         ttk.Checkbutton(opts, text="Summe (letzte Spalte)", variable=self.tab_sum).pack(side="left")
         ttk.Checkbutton(opts, text="Datum", variable=self.tab_date).pack(side="left", padx=10)
         row = ttk.Frame(f)
@@ -283,7 +285,7 @@ class App(tk.Tk):
             rows = zd.parse_table(self.tab_text.get("1.0", "end"), delim)
             return zd.build_table(self.tab_title.get(), rows, self.tab_head.get(),
                                   self.tab_border.get(), self.tab_sum.get(), self.tab_date.get(),
-                                  self.tab_small.get())
+                                  self.tab_small.get(), self.tab_row_lines.get())
         self.run(make)
 
     # ------------------------------------------------------------ Reiter Scherzbon

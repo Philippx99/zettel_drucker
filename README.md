@@ -49,3 +49,4 @@ Ansicht der gedruckten Bons: `http://localhost:8080`. Im Zettel-Drucker dann „
 - Zeichensatz: Das Programm schickt CP858 und die internationale Zeichentabelle „USA" mit, damit Umlaute, `€` und `[ ]` richtig gedruckt werden.
 - Papierbreite: 42 Zeichen pro Zeile (80 mm). Wenn rechts etwas fehlt, die Druckbreite im TM-T70II Utility prüfen.
 - Der Scherzbon ist eine Parodie: erfundener Laden, erfundene Adresse und Steuernummer, und auf jedem Bon steht „SCHERZBON - KEIN ECHTER BELEG". Er ist nicht dafür gedacht, als echter Beleg verwendet zu werden.
+- Im Tabellen-Tab kann unter „Linien zwischen Zeilen" eine horizontale Trennlinie zwischen den einzelnen Tabellenzeilen eingeschaltet werden.
