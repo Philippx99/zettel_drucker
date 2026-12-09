@@ -19,6 +19,8 @@ Python 3 installieren (unter Windows ist tkinter dabei), dann:
 python zettel_drucker_gui.py
 ```
 
+Die Sprache der Oberfläche lässt sich oben rechts zwischen Deutsch und Englisch umschalten.
+
 Oben im Fenster den Drucker wählen:
 
 - **Windows-Drucker (USB):** der in Windows installierte Epson-Treiber. Die Daten gehen als RAW direkt an den Drucker.
