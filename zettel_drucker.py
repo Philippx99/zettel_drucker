@@ -97,72 +97,6 @@ def build(kind, title, text, boxes, with_date):
 NUM_RE = re.compile(r"^[-+]?\d[\d.,]*\s*(\u20ac|EUR|%|kg|g|l|ml|Stk\.?)?$", re.I)
 
 
-def build_table(title, text, with_date, header=True):
-    """Tabelle: Spalten mit ; | oder Tab trennen, eine Zeile = eine Tabellenzeile."""
-    cols = CFG["cols"]
-    lines = [l for l in text.splitlines() if l.strip()]
-    if not lines:
-        raise ValueError("Bitte zuerst etwas eintragen.")
-    sep = ("\t" if any("\t" in l for l in lines) else
-           ";" if any(";" in l for l in lines) else
-           "|" if any("|" in l for l in lines) else None)
-    if sep is None:
-        raise ValueError("Bitte die Spalten mit ; (Semikolon), | oder Tab trennen.")
-    rows = [[c.strip() for c in l.split(sep)] for l in lines]
-    n = max(len(r) for r in rows)
-    rows = [r + [""] * (n - len(r)) for r in rows]
-
-    gap = 2
-    avail = cols - gap * (n - 1)
-    if avail < n * 3:
-        raise ValueError("Zu viele Spalten fuer den Bon.")
-    widths = [max(1, max(len(r[i]) for r in rows)) for i in range(n)]
-    while sum(widths) > avail:
-        i = max(range(n), key=lambda k: widths[k])
-        if widths[i] <= 3:
-            raise ValueError("Zu viele Spalten fuer den Bon.")
-        widths[i] -= 1
-
-    body = rows[1:] if header and len(rows) > 1 else rows
-    right = []
-    for i in range(n):
-        vals = [r[i] for r in body if r[i]]
-        right.append(bool(vals) and all(NUM_RE.match(v) for v in vals))
-
-    def render(row):
-        cells = [textwrap.wrap(c, widths[i], break_long_words=True) or [""]
-                 for i, c in enumerate(row)]
-        out = []
-        for k in range(max(len(c) for c in cells)):
-            parts = []
-            for i in range(n):
-                t = cells[i][k] if k < len(cells[i]) else ""
-                parts.append(t.rjust(widths[i]) if right[i] else t.ljust(widths[i]))
-            out.append((" " * gap).join(parts).rstrip())
-        return out
-
-    title = (title or "").strip() or KINDS["tabelle"]
-    b = bytearray(ESC + b"@" + ESC + b"R\x00" + ESC + b"t\x13")
-    b += ESC + b"a\x01" + GS + b"!\x11" + ESC + b"E\x01"
-    for line in textwrap.wrap(title, cols // 2) or [""]:
-        b += enc(line) + b"\n"
-    b += GS + b"!\x00" + ESC + b"E\x00"
-    if with_date:
-        b += enc(time.strftime("%d.%m.%Y  %H:%M") + "\n")
-    b += ESC + b"a\x00" + enc("-" * cols + "\n")
-    if header and len(rows) > 1:
-        b += ESC + b"E\x01"
-        for line in render(rows[0]):
-            b += enc(line) + b"\n"
-        b += ESC + b"E\x00" + enc("-" * cols + "\n")
-    for r in body:
-        for line in render(r):
-            b += enc(line) + b"\n"
-    b += enc("-" * cols + "\n")
-    b += ESC + b"d\x03" + GS + b"VB\x00"
-    return bytes(b)
-
-
 # ------------------------------------------------------------------ Tabelle
 def parse_table(text, delim="auto"):
     """Text -> Liste von Zeilen (Liste von Zellen). Trenner: Tab, ; oder | (auto) oder fest."""
@@ -197,7 +131,14 @@ def fmt_num(x):
     return f"{x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def build_table(title, rows, header=True, border=True, total=False, with_date=True, small=False):
+def build_table(title, rows, header=True, border=True, total=False, with_date=True, small=False,
+                row_lines=False):
+    if isinstance(rows, str):
+        with_date = header
+        header = border
+        border = True
+        rows = parse_table(rows)
+
     cols = CFG["cols"] * 4 // 3 if small else CFG["cols"]  # kleine Schrift (Font B): mehr Zeichen
     n = len(rows[0])
     head, body = (rows[0], rows[1:]) if header and len(rows) > 1 else (None, rows)
@@ -269,9 +210,11 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
         mid = (("\u2500\u253c\u2500" if len(sep) == 3 else "\u253c").join("\u2500" * x for x in w)
                if border else hline)
         b += enc(mid + "\n")
-    for r in body:
+    for i, r in enumerate(body):
         for line in render(r):
             b += enc(line) + b"\n"
+        if row_lines and i < len(body) - 1:
+            b += enc(hline + "\n")
     if sum_row:
         b += enc(hline + "\n") + ESC + b"E\x01"
         for line in render(sum_row):
