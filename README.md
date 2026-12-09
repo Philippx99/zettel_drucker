@@ -44,9 +44,16 @@ python tm_t70_simulator.py --demo
 
 Ansicht der gedruckten Bons: `http://localhost:8080`. Im Zettel-Drucker dann „Netzwerk (IP)" mit `127.0.0.1` und Port `9100` wählen.
 
+### Tabellen drucken
+
+Eine Zeile im Eingabefeld entspricht einer Tabellenzeile. Spalten können durch Tabulatoren (zum Beispiel aus Excel), Semikolon (`;`) oder senkrechte Striche (`|`) getrennt werden. In den Optionen lassen sich eine Kopfzeile, Linien, Trennlinien zwischen den Datenzeilen, eine Summe der letzten Spalte und eine kleinere Schrift aktivieren.
+
 ## Hinweise
 
 - Zeichensatz: Das Programm schickt CP858 und die internationale Zeichentabelle „USA" mit, damit Umlaute, `€` und `[ ]` richtig gedruckt werden.
 - Papierbreite: 42 Zeichen pro Zeile (80 mm). Wenn rechts etwas fehlt, die Druckbreite im TM-T70II Utility prüfen.
 - Der Scherzbon ist eine Parodie: erfundener Laden, erfundene Adresse und Steuernummer, und auf jedem Bon steht „SCHERZBON - KEIN ECHTER BELEG". Er ist nicht dafür gedacht, als echter Beleg verwendet zu werden.
-- Im Tabellen-Tab kann unter „Linien zwischen Zeilen" eine horizontale Trennlinie zwischen den einzelnen Tabellenzeilen eingeschaltet werden.
+
+## Versionierung
+
+Release-Tags folgen [Semantic Versioning](https://semver.org/) im Format `vMAJOR.MINOR.PATCH`, zum Beispiel `v1.2.0`.
