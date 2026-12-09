@@ -228,6 +228,64 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
     return bytes(b)
 
 
+# ------------------------------------------------------------------ Längenschätzung
+def estimate_receipt_length_mm(data):
+    """Estimate paper length from generated ESC/POS data; this does not contact a printer."""
+    default_line_spacing = 30 * 25.4 / 203
+    line_spacing = default_line_spacing
+    char_height = 1
+    length = 0.0
+    qr_module_size = 3
+    i = 0
+
+    while i < len(data):
+        byte = data[i]
+        if byte == 0x0A:
+            length += line_spacing * char_height
+            i += 1
+        elif byte == 0x1B and i + 1 < len(data):
+            command = data[i + 1]
+            if command == ord("@"):
+                line_spacing = default_line_spacing
+                char_height = 1
+                i += 2
+            elif command in (ord("3"), ord("d")) and i + 2 < len(data):
+                if command == ord("3"):
+                    line_spacing = data[i + 2] * 25.4 / 203
+                else:
+                    length += data[i + 2] * line_spacing
+                i += 3
+            elif command in (ord("R"), ord("t"), ord("a"), ord("E"),
+                             ord("-"), ord("M")) and i + 2 < len(data):
+                i += 3
+            else:
+                i += 2
+        elif byte == 0x1D and i + 1 < len(data):
+            command = data[i + 1]
+            if command == ord("!") and i + 2 < len(data):
+                char_height = ((data[i + 2] >> 4) & 0x07) + 1
+                i += 3
+            elif command == ord("(") and i + 4 < len(data) and data[i + 2] == ord("k"):
+                payload_length = data[i + 3] + 256 * data[i + 4]
+                payload_start = i + 5
+                payload_end = payload_start + payload_length
+                payload = data[payload_start:payload_end]
+                if len(payload) >= 3 and payload[:2] == b"1C":
+                    qr_module_size = payload[2]
+                elif len(payload) >= 2 and payload[:2] == b"1Q":
+                    # The app prints a version-2 QR symbol, plus its four-module quiet zone.
+                    length += (25 + 8) * qr_module_size * 25.4 / 203
+                i = min(payload_end, len(data))
+            elif command == ord("V") and i + 2 < len(data):
+                i += 4 if data[i + 2] in (ord("A"), ord("B")) and i + 3 < len(data) else 3
+            else:
+                i += 2
+        else:
+            i += 1
+
+    return length
+
+
 # ------------------------------------------------------------------ Scherzbon
 # Reiner Spass: erfundener Laden ("McDummy's"), erfundene Adresse/Steuernummer,
 # Fantasie-Menue und immer ein sichtbarer Scherz-Hinweis auf dem Bon.
@@ -259,7 +317,7 @@ def row(left, right, cols):
     return left.ljust(cols - len(right)) + right
 
 
-def build_prank(qty, pay, place_idx, dt=""):
+def build_prank(qty, pay, place_idx, dt="", preview=False):
     cols = CFG["cols"]
     now = time.localtime()
     if dt:
@@ -268,8 +326,9 @@ def build_prank(qty, pay, place_idx, dt=""):
             now = time.strptime(dt, "%Y-%m-%d %H:%M:%S" if len(dt) > 16 else "%Y-%m-%d %H:%M")
         except ValueError:
             pass
-    order = random.randint(1, 999)
-    place = PLACES[place_idx] if 0 <= place_idx < len(PLACES) else random.choice(PLACES)
+    order = 111 if preview else random.randint(1, 999)
+    place = (PLACES[place_idx] if 0 <= place_idx < len(PLACES)
+             else PLACES[0] if preview else random.choice(PLACES))
     b = bytearray(ESC + b"@" + ESC + b"R\x00" + ESC + b"t\x13")
 
     b += ESC + b"a\x01" + GS + b"!\x33" + enc(f"{order}\n") + GS + b"!\x00"
@@ -279,7 +338,8 @@ def build_prank(qty, pay, place_idx, dt=""):
     b += b"\n" + GS + b"!\x11" + ESC + b"E\x01" + enc("SCHERZ-QUITTUNG\n") + GS + b"!\x00" + ESC + b"E\x00"
     b += enc("-" * cols + "\n") + ESC + b"a\x00"
 
-    b += enc(row(f"#ORD {order} -KS. {random.randint(1, 9)}",
+    kitchen = 1 if preview else random.randint(1, 9)
+    b += enc(row(f"#ORD {order} -KS. {kitchen}",
                  time.strftime("%d-%m-%Y %H:%M:%S", now), cols) + "\n")
     b += enc(row("ANZ ARTIKEL", "GESAMT", cols) + "\n")
     total = 0

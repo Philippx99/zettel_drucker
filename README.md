@@ -50,6 +50,8 @@ Ansicht der gedruckten Bons: `http://localhost:8080`. Im Zettel-Drucker dann „
 
 Eine Zeile im Eingabefeld entspricht einer Tabellenzeile. Spalten können durch Tabulatoren (zum Beispiel aus Excel), Semikolon (`;`) oder senkrechte Striche (`|`) getrennt werden. In den Optionen lassen sich eine Kopfzeile, Linien, Trennlinien zwischen den Datenzeilen, eine Summe der letzten Spalte und eine kleinere Schrift aktivieren.
 
+Die GUI zeigt für den aktuell ausgewählten Reiter eine ungefähre Bonlänge in Zentimetern an. Sie aktualisiert sich mit dem Inhalt und den Druckoptionen. Der tatsächliche Papierverbrauch kann je nach Drucker und Papiervorschub abweichen.
+
 ## Hinweise
 
 - Zeichensatz: Das Programm schickt CP858 und die internationale Zeichentabelle „USA" mit, damit Umlaute, `€` und `[ ]` richtig gedruckt werden.

@@ -107,6 +107,8 @@ TEXT_EN = {
     "TT.MM.JJJJ und HH:MM:SS - leer lassen = aktuelle Zeit":
         "DD.MM.YYYY and HH:MM:SS - leave blank for current time",
     "Summe: {amount} €": "Total: {amount} €",
+    "Geschätzte Länge: ca. {length} cm": "Estimated receipt length: approx. {length} cm",
+    "Geschätzte Länge: —": "Estimated receipt length: —",
     "Zufalls-Bon würfeln": "Generate random receipt",
     "Sende ...": "Sending ...",
     "Gedruckt.": "Printed.",
@@ -197,6 +199,7 @@ class App(tk.Tk):
         self.ip = tk.StringVar(value=st.get("ip", "192.168.178.50"))
         self.port = tk.StringVar(value=str(st.get("port", 9100)))
         self.box = tk.StringVar(value=st.get("box", "[ ]"))
+        self.box.trace_add("write", lambda *_: self.update_estimate())
 
         r1 = ttk.Frame(bar)
         r1.pack(fill="x")
@@ -222,11 +225,14 @@ class App(tk.Tk):
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=10, pady=4)
         self.notebook = nb
+        nb.bind("<<NotebookTabChanged>>", lambda _e: self.update_estimate())
         self.build_zettel(nb)
         self.build_tabelle(nb)
         self.build_prank(nb)
 
         # ---------------- Status
+        self.estimate_label = ttk.Label(self, text="", padding=(10, 2))
+        self.estimate_label.pack(fill="x")
         self.status = ttk.Label(self, text="", padding=(10, 2))
         self.status.pack(fill="x", pady=(0, 6))
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -274,6 +280,8 @@ class App(tk.Tk):
                 text=self.tr("TT.MM.JJJJ und HH:MM:SS - leer lassen = aktuelle Zeit"))
         if hasattr(self, "sum_label"):
             self.update_sum()
+        if hasattr(self, "estimate_label"):
+            self.update_estimate()
         self.save()
 
     def current_kind(self):
@@ -363,6 +371,7 @@ class App(tk.Tk):
         self.localize(ttk.Label(f, text="Titel (optional)"), "Titel (optional)").pack(
             anchor="w", pady=(8, 0))
         self.title_var = tk.StringVar()
+        self.title_var.trace_add("write", lambda *_: self.update_estimate())
         ttk.Entry(f, textvariable=self.title_var).pack(fill="x")
         self.hint = self.localize(ttk.Label(f, text=HINT_LISTE), HINT_LISTE)
         self.hint.pack(anchor="w", pady=(8, 0))
@@ -373,11 +382,15 @@ class App(tk.Tk):
         self.text = tk.Text(box, height=12, font=("Consolas", 11), yscrollcommand=sb.set,
                             undo=True)
         self.text.pack(side="left", fill="both", expand=True)
+        self.text.bind("<<Modified>>", self.text_changed)
+        self.text.edit_modified(False)
         sb.config(command=self.text.yview)
         opts = ttk.Frame(f)
         opts.pack(fill="x", pady=6)
         self.boxes = tk.BooleanVar(value=True)
         self.date = tk.BooleanVar(value=True)
+        self.boxes.trace_add("write", lambda *_: self.update_estimate())
+        self.date.trace_add("write", lambda *_: self.update_estimate())
         self.cb_boxes = self.localize(
             ttk.Checkbutton(opts, text="Kästchen zum Abhaken", variable=self.boxes),
             "Kästchen zum Abhaken")
@@ -391,6 +404,7 @@ class App(tk.Tk):
         k = self.current_kind()
         self.boxes.set(k != "notiz")
         self.update_kind_labels(k)
+        self.update_estimate()
 
     def update_kind_labels(self, k=None):
         k = k or self.current_kind()
@@ -420,6 +434,7 @@ class App(tk.Tk):
         nb.add(f, text="Tabelle")
         self.localize(ttk.Label(f, text="Titel (optional)"), "Titel (optional)").pack(anchor="w")
         self.tab_title = tk.StringVar()
+        self.tab_title.trace_add("write", lambda *_: self.update_estimate())
         ttk.Entry(f, textvariable=self.tab_title).pack(fill="x")
         self.localize(ttk.Label(f, text="Inhalt: eine Zeile pro Tabellenzeile, Spalten getrennt "
                                         "mit Tab (z. B. aus Excel einfügen), ; oder |"),
@@ -432,6 +447,8 @@ class App(tk.Tk):
         self.tab_text = tk.Text(box, height=12, font=("Consolas", 11), wrap="none",
                                 yscrollcommand=sb.set, undo=True)
         self.tab_text.pack(side="left", fill="both", expand=True)
+        self.tab_text.bind("<<Modified>>", self.text_changed)
+        self.tab_text.edit_modified(False)
         sb.config(command=self.tab_text.yview)
 
         opts = ttk.Frame(f)
@@ -441,6 +458,9 @@ class App(tk.Tk):
         self.tab_row_lines = tk.BooleanVar(value=False)
         self.tab_sum = tk.BooleanVar(value=False)
         self.tab_date = tk.BooleanVar(value=True)
+        for option in (self.tab_head, self.tab_border, self.tab_row_lines,
+                       self.tab_sum, self.tab_date):
+            option.trace_add("write", lambda *_: self.update_estimate())
         self.localize(ttk.Checkbutton(opts, text="Erste Zeile = Kopfzeile", variable=self.tab_head),
                       "Erste Zeile = Kopfzeile").pack(side="left")
         self.localize(ttk.Checkbutton(opts, text="Linien", variable=self.tab_border),
@@ -459,9 +479,12 @@ class App(tk.Tk):
             row, textvariable=self.tab_delim, state="readonly", width=14,
             values=[self.tr(v) for v in ["Automatisch", "Tab", "Semikolon ;", "Strich |"]])
         self.tab_delim_combo.pack(side="left", padx=6)
+        self.tab_delim_combo.bind("<<ComboboxSelected>>",
+                                  lambda _e: self.update_estimate())
         self.localize(ttk.Button(row, text="Beispiel einfügen", command=self.table_example),
                       "Beispiel einfügen").pack(side="left")
         self.tab_small = tk.BooleanVar(value=False)
+        self.tab_small.trace_add("write", lambda *_: self.update_estimate())
         self.localize(ttk.Checkbutton(row, text="Kleine Schrift (mehr Platz)",
                                       variable=self.tab_small),
                       "Kleine Schrift (mehr Platz)").pack(side="left", padx=10)
@@ -518,7 +541,7 @@ class App(tk.Tk):
             r += 1
             for name, price in items:
                 var = tk.StringVar(value="0")
-                var.trace_add("write", lambda *a: self.update_sum())
+                var.trace_add("write", self.prank_input_changed)
                 self.qty.append(var)
                 self.localize(ttk.Label(inner, text=name, width=30), name).grid(
                     row=r, column=0, sticky="w")
@@ -535,12 +558,14 @@ class App(tk.Tk):
         row1 = ttk.Frame(opt)
         row1.pack(fill="x")
         self.pay = tk.StringVar(value="Kartenzahlung")
+        self.pay.trace_add("write", lambda *_: self.update_estimate())
         self.pay_combo = ttk.Combobox(row1, textvariable=self.pay,
                                       values=[self.tr("Kartenzahlung"), self.tr("Barzahlung")],
                                       state="readonly", width=14)
         self.pay_combo.current(0)
         self.pay_combo.pack(side="left")
         self.place = tk.StringVar(value=PLACES[0])
+        self.place.trace_add("write", lambda *_: self.update_estimate())
         self.place_combo = ttk.Combobox(
             row1, textvariable=self.place, values=[self.tr(place) for place in PLACES],
             state="readonly", width=16)
@@ -550,6 +575,8 @@ class App(tk.Tk):
         row2.pack(fill="x", pady=(6, 0))
         self.d = tk.StringVar()
         self.t = tk.StringVar()
+        self.d.trace_add("write", lambda *_: self.update_estimate())
+        self.t.trace_add("write", lambda *_: self.update_estimate())
         self.localize(ttk.Label(row2, text="Datum"), "Datum").pack(side="left")
         ttk.Entry(row2, textvariable=self.d, width=12).pack(side="left", padx=4)
         self.localize(ttk.Label(row2, text="Uhrzeit"), "Uhrzeit").pack(side="left", padx=(8, 0))
@@ -583,6 +610,50 @@ class App(tk.Tk):
     def update_sum(self):
         total = sum(q * p for q, (_, p) in zip(self.qtys(), zd.FLAT))
         self.sum_label.config(text=self.tr("Summe: {amount} €").format(amount=zd.eur(total)))
+
+    def prank_input_changed(self, *_):
+        self.update_sum()
+        self.update_estimate()
+
+    def text_changed(self, event):
+        widget = event.widget
+        if widget.edit_modified():
+            widget.edit_modified(False)
+            self.update_estimate()
+
+    def update_estimate(self):
+        if not hasattr(self, "estimate_label"):
+            return
+        try:
+            frame = self.nametowidget(self.notebook.select())
+            if frame == self.zettel_frame:
+                text = self.text.get("1.0", "end").strip("\n")
+                if not text.strip():
+                    raise ValueError("No receipt content")
+                data = zd.build(self.current_kind(), self.title_var.get(), text,
+                                self.boxes.get(), self.date.get())
+            elif frame == self.table_frame:
+                delim = ["auto", "\t", ";", "|"][self.tab_delim_combo.current()]
+                rows = zd.parse_table(self.tab_text.get("1.0", "end"), delim)
+                data = zd.build_table(
+                    self.tab_title.get(), rows, self.tab_head.get(), self.tab_border.get(),
+                    self.tab_sum.get(), self.tab_date.get(), self.tab_small.get(),
+                    self.tab_row_lines.get())
+            else:
+                qty = self.qtys()
+                if not any(qty):
+                    raise ValueError("No receipt items")
+                dt = parse_dt(self.d.get(), self.t.get(), self.language.get())
+                place = self.place_combo.current() - 1
+                pay = "bar" if self.pay_combo.current() == 1 else "karte"
+                data = zd.build_prank(qty, pay, place, dt, preview=True)
+            length = zd.estimate_receipt_length_mm(data) / 10
+            number = (f"{length:.1f}" if self.language.get() == "en"
+                      else f"{length:.1f}".replace(".", ","))
+            template = self.tr("Geschätzte Länge: ca. {length} cm")
+            self.estimate_label.config(text=template.format(length=number))
+        except ValueError:
+            self.estimate_label.config(text=self.tr("Geschätzte Länge: —"))
 
     def fill_now(self):
         now = datetime.datetime.now()
