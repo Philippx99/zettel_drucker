@@ -267,6 +267,8 @@ class App(tk.Tk):
         ttk.Combobox(row, textvariable=self.tab_delim, state="readonly", width=14,
                      values=["Automatisch", "Tab", "Semikolon ;", "Strich |"]).pack(side="left", padx=6)
         ttk.Button(row, text="Beispiel einfügen", command=self.table_example).pack(side="left")
+        self.tab_small = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row, text="Kleine Schrift (mehr Platz)", variable=self.tab_small).pack(side="left", padx=10)
         ttk.Button(f, text="Drucken", command=self.print_tabelle).pack(fill="x", ipady=6)
 
     def table_example(self):
@@ -280,7 +282,8 @@ class App(tk.Tk):
                      "Strich |": "|"}[self.tab_delim.get()]
             rows = zd.parse_table(self.tab_text.get("1.0", "end"), delim)
             return zd.build_table(self.tab_title.get(), rows, self.tab_head.get(),
-                                  self.tab_border.get(), self.tab_sum.get(), self.tab_date.get())
+                                  self.tab_border.get(), self.tab_sum.get(), self.tab_date.get(),
+                                  self.tab_small.get())
         self.run(make)
 
     # ------------------------------------------------------------ Reiter Scherzbon

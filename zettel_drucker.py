@@ -33,7 +33,17 @@ KINDS = {"einkauf": "EINKAUF", "todo": "TO-DO", "notiz": "NOTIZ", "tabelle": "TA
 
 
 def enc(s):
-    return s.encode("cp858", errors="replace")
+    """Text -> CP858. Zeichen, die dort fehlen (z. B. das Ohm-Zeichen), kommen kurz aus CP437."""
+    out = bytearray()
+    for ch in s:
+        try:
+            out += ch.encode("cp858")
+        except UnicodeEncodeError:
+            try:
+                out += b"\x1bt\x00" + ch.encode("cp437") + b"\x1bt\x13"
+            except UnicodeEncodeError:
+                out += b"?"
+    return bytes(out)
 
 
 def wrap(text, cols, first="", rest=""):
@@ -187,8 +197,8 @@ def fmt_num(x):
     return f"{x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def build_table(title, rows, header=True, border=True, total=False, with_date=True):
-    cols = CFG["cols"]
+def build_table(title, rows, header=True, border=True, total=False, with_date=True, small=False):
+    cols = CFG["cols"] * 4 // 3 if small else CFG["cols"]  # kleine Schrift (Font B): mehr Zeichen
     n = len(rows[0])
     head, body = (rows[0], rows[1:]) if header and len(rows) > 1 else (None, rows)
 
@@ -204,14 +214,24 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
         s = sum(num(r[-1]) or 0 for r in body)
         sum_row = (["SUMME"] + [""] * (n - 2) + [fmt_num(s)]) if n > 1 else [fmt_num(s)]
 
-    sep = " \u2502 " if border else "  "
     allrows = ([head] if head else []) + body + ([sum_row] if sum_row else [])
+    full = [max(1, max(len(r[i]) for r in allrows)) for i in range(n)]
+    minw = [max(1, max(len(wd) for r in allrows for wd in (r[i].split() or [""])))
+            for i in range(n)]
+    # Trenner: erst breit mit Abstand, wenn die Woerter sonst nicht passen schmal
+    for sep in ([" \u2502 ", "\u2502"] if border else ["  ", " "]):
+        if sum(minw) <= cols - len(sep) * (n - 1):
+            break
     avail = cols - len(sep) * (n - 1)
-    if avail < 3 * n:
+    if avail < 2 * n:
         raise ValueError("Zu viele Spalten für die Papierbreite.")
-    w = [max(1, max(len(r[i]) for r in allrows)) for i in range(n)]
+    w = full[:]
     while sum(w) > avail:
-        w[w.index(max(w))] -= 1
+        # zuerst dort kuerzen, wo noch Platz ueber dem laengsten Wort ist
+        i = max(range(n), key=lambda k: w[k] - minw[k])
+        if w[i] - minw[i] <= 0:
+            i = w.index(max(w))  # sonst muessen Woerter getrennt werden
+        w[i] -= 1
     width = sum(w) + len(sep) * (n - 1)
     hline = ("\u2500" if border else "-") * width
 
@@ -230,12 +250,14 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
     title = (title or "").strip()
     if title:
         b += ESC + b"a\x01" + GS + b"!\x11" + ESC + b"E\x01"
-        for line in textwrap.wrap(title, cols // 2) or [""]:
+        for line in textwrap.wrap(title, CFG["cols"] // 2) or [""]:
             b += enc(line) + b"\n"
         b += GS + b"!\x00" + ESC + b"E\x00"
     if with_date:
         b += ESC + b"a\x01" + enc(time.strftime("%d.%m.%Y  %H:%M") + "\n")
     b += ESC + b"a\x00"
+    if small:
+        b += ESC + b"M\x01"  # Font B
 
     if border:
         b += enc(hline + "\n")
@@ -244,7 +266,8 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
         for line in render(head):
             b += enc(line) + b"\n"
         b += ESC + b"E\x00"
-        mid = ("\u2500\u253c\u2500").join("\u2500" * x for x in w) if border else hline
+        mid = (("\u2500\u253c\u2500" if len(sep) == 3 else "\u253c").join("\u2500" * x for x in w)
+               if border else hline)
         b += enc(mid + "\n")
     for r in body:
         for line in render(r):
@@ -256,6 +279,8 @@ def build_table(title, rows, header=True, border=True, total=False, with_date=Tr
         b += ESC + b"E\x00"
     if border:
         b += enc(hline + "\n")
+    if small:
+        b += ESC + b"M\x00"
     b += ESC + b"d\x03" + GS + b"VB\x00"
     return bytes(b)
 
