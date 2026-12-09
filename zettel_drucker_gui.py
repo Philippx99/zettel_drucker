@@ -411,6 +411,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------ Reiter Tabelle
     TABLE_EXAMPLE = ("Artikel;Menge;Preis\n\u00c4pfel 1 kg;2;3,98\nMilch;6;5,94\n"
                      "Brot;1;2,49\nK\u00e4sekuchen;1;12,90")
+    TABLE_EXAMPLE_EN = ("Item;Quantity;Price\nApples 1 kg;2;3.98\nMilk;6;5.94\n"
+                        "Bread;1;2.49\nCheesecake;1;12.90")
 
     def build_tabelle(self, nb):
         f = ttk.Frame(nb, padding=10)
@@ -468,8 +470,12 @@ class App(tk.Tk):
 
     def table_example(self):
         self.tab_text.delete("1.0", "end")
-        self.tab_text.insert("1.0", self.TABLE_EXAMPLE)
-        self.tab_title.set("Einkauf")
+        if self.language.get() == "en":
+            self.tab_text.insert("1.0", self.TABLE_EXAMPLE_EN)
+            self.tab_title.set("Shopping")
+        else:
+            self.tab_text.insert("1.0", self.TABLE_EXAMPLE)
+            self.tab_title.set("Einkauf")
 
     def print_tabelle(self):
         def make():
