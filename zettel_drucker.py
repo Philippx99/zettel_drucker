@@ -41,6 +41,41 @@ def wrap(text, cols, first="", rest=""):
     return lines or [first.rstrip()]
 
 
+def render_table(rows, cols):
+    """Formatiert durch | getrennte Zeilen als druckbare Tabelle."""
+    if not rows:
+        return b""
+    count = max(len(row) for row in rows)
+    if count < 2:
+        raise ValueError("Eine Tabelle braucht mindestens zwei Spalten.")
+    cells = [row + [""] * (count - len(row)) for row in rows]
+    widths = [max(4, min(cols, max(len(row[i]) for row in cells))) for i in range(count)]
+    while sum(widths) + 3 * (count - 1) > cols:
+        candidates = [i for i, width in enumerate(widths) if width > 4]
+        if not candidates:
+            raise ValueError(f"Zu viele Tabellenspalten für {cols} Zeichen.")
+        widest = max(candidates, key=lambda i: widths[i])
+        widths[widest] -= 1
+
+    out = bytearray()
+    border = "-+-".join("-" * width for width in widths)
+    for row_index, row in enumerate(cells):
+        wrapped = [textwrap.wrap(value, width=width, break_long_words=True,
+                                 break_on_hyphens=False) or [""]
+                   for value, width in zip(row, widths)]
+        for line_index in range(max(map(len, wrapped))):
+            parts = [(wrapped[i][line_index] if line_index < len(wrapped[i]) else "")
+                     .ljust(widths[i]) for i in range(count)]
+            if row_index == 0:
+                out += ESC + b"E\x01" + ESC + b"-\x01"
+            out += enc(" | ".join(parts).rstrip() + "\n")
+            if row_index == 0:
+                out += ESC + b"E\x00" + ESC + b"-\x00"
+        if row_index == 0:
+            out += enc(border + "\n")
+    return bytes(out)
+
+
 def build(kind, title, text, boxes, with_date):
     cols = CFG["cols"]
     title = (title or "").strip() or KINDS.get(kind, "ZETTEL")
@@ -55,25 +90,31 @@ def build(kind, title, text, boxes, with_date):
         b += enc(time.strftime("%d.%m.%Y  %H:%M") + "\n")
     b += ESC + b"a\x00" + enc("-" * cols + "\n")
 
-    for raw in text.splitlines():
-        s = raw.strip()
-        if not s:
-            b += b"\n"
-            continue
-        is_head = s.startswith("#") or (boxes and s.endswith(":"))
-        if is_head:
-            head = s.lstrip("#").strip()
-            b += ESC + b"E\x01" + ESC + b"-\x01"
-            for line in wrap(head, cols):
-                b += enc(line) + b"\n"
-            b += ESC + b"E\x00" + ESC + b"-\x00"
-        elif boxes:
-            item = s.lstrip("-*\u2022 ").strip()
-            for line in wrap(item, cols, CFG["box"] + " ", " " * (len(CFG["box"]) + 1)):
-                b += enc(line) + b"\n"
-        else:
-            for line in wrap(raw.rstrip(), cols):
-                b += enc(line) + b"\n"
+    lines = text.splitlines()
+    table_rows = [line.split("|") for line in lines if line.strip()]
+    is_table = len(table_rows) >= 2 and any("|" in line for line in lines)
+    if is_table:
+        b += render_table(table_rows, cols)
+    else:
+        for raw in lines:
+            s = raw.strip()
+            if not s:
+                b += b"\n"
+                continue
+            is_head = s.startswith("#") or (boxes and s.endswith(":"))
+            if is_head:
+                head = s.lstrip("#").strip()
+                b += ESC + b"E\x01" + ESC + b"-\x01"
+                for line in wrap(head, cols):
+                    b += enc(line) + b"\n"
+                b += ESC + b"E\x00" + ESC + b"-\x00"
+            elif boxes:
+                item = s.lstrip("-*\u2022 ").strip()
+                for line in wrap(item, cols, CFG["box"] + " ", " " * (len(CFG["box"]) + 1)):
+                    b += enc(line) + b"\n"
+            else:
+                for line in wrap(raw.rstrip(), cols):
+                    b += enc(line) + b"\n"
 
     b += enc("-" * cols + "\n")
     b += ESC + b"d\x03" + GS + b"VB\x00"  # vorschieben und schneiden
