@@ -1,6 +1,6 @@
 # Zettel-Drucker
 
-Bon-Zettel für den **Epson TM-T70II** (80 mm Thermopapier, ESC/POS): Einkaufslisten, To-do-Listen zum Abhaken, Notizen und ein **Scherzbon-Generator** (Parodie-Lokal „McDummy's", alles erfunden).
+Bon-Zettel für den **Epson TM-T70II** (80 mm Thermopapier, ESC/POS): Einkaufslisten, To-do-Listen zum Abhaken, Notizen, **Tabellen** (Spalten mit `;` trennen) und ein **Scherzbon-Generator** (Parodie-Lokal „McDummy's", alles erfunden).
 
 ## Dateien
 

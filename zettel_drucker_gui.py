@@ -22,8 +22,11 @@ import zettel_drucker as zd
 
 SETTINGS = os.path.join(os.path.expanduser("~"), ".zettel_drucker_gui.json")
 DEFAULT_PRINTER = "EPSON TM-T70II Receipt5"
-KINDS = [("Einkaufsliste", "einkauf"), ("To-do (zum Abhaken)", "todo"), ("Notiz", "notiz")]
+KINDS = [("Einkaufsliste", "einkauf"), ("To-do (zum Abhaken)", "todo"), ("Notiz", "notiz"),
+         ("Tabelle", "tabelle")]
 TITLES = {"einkauf": "EINKAUF", "todo": "TO-DO", "notiz": "NOTIZ"}
+HINT_LISTE = "Inhalt (eine Zeile = ein Eintrag; Zeile mit : am Ende = Überschrift)"
+HINT_TABELLE = "Tabelle: eine Zeile = eine Tabellenzeile, Spalten mit ; (Semikolon) oder Tab trennen"
 PLACES = ["Filiale: Zufall", "Kicherstadt", "Prankhausen", "Pommesdorf"]
 
 
@@ -107,6 +110,7 @@ class App(tk.Tk):
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=10, pady=4)
         self.build_zettel(nb)
+        self.build_tabelle(nb)
         self.build_prank(nb)
 
         # ---------------- Status
@@ -190,8 +194,8 @@ class App(tk.Tk):
         ttk.Label(f, text="Titel (optional)").pack(anchor="w", pady=(8, 0))
         self.title_var = tk.StringVar()
         ttk.Entry(f, textvariable=self.title_var).pack(fill="x")
-        ttk.Label(f, text="Inhalt (eine Zeile = ein Eintrag; Zeile mit : am Ende = Überschrift)"
-                  ).pack(anchor="w", pady=(8, 0))
+        self.hint = ttk.Label(f, text=HINT_LISTE)
+        self.hint.pack(anchor="w", pady=(8, 0))
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True)
         sb = ttk.Scrollbar(box)
@@ -204,12 +208,17 @@ class App(tk.Tk):
         opts.pack(fill="x", pady=6)
         self.boxes = tk.BooleanVar(value=True)
         self.date = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts, text="Kästchen zum Abhaken", variable=self.boxes).pack(side="left")
+        self.cb_boxes = ttk.Checkbutton(opts, text="Kästchen zum Abhaken", variable=self.boxes)
+        self.cb_boxes.pack(side="left")
         ttk.Checkbutton(opts, text="Datum drucken", variable=self.date).pack(side="left", padx=14)
         ttk.Button(f, text="Drucken", command=self.print_zettel).pack(fill="x", ipady=6)
 
     def kind_changed(self, _e=None):
-        self.boxes.set(dict(KINDS)[self.kind.get()] != "notiz")
+        k = dict(KINDS)[self.kind.get()]
+        self.boxes.set(k != "notiz")
+        table = k == "tabelle"
+        self.cb_boxes.config(text="Erste Zeile = Kopfzeile" if table else "Kästchen zum Abhaken")
+        self.hint.config(text=HINT_TABELLE if table else HINT_LISTE)
 
     def print_zettel(self):
         def make():
@@ -218,6 +227,60 @@ class App(tk.Tk):
             if not text.strip():
                 raise ValueError("Bitte zuerst etwas eintragen.")
             return zd.build(kind, self.title_var.get(), text, self.boxes.get(), self.date.get())
+        self.run(make)
+
+    # ------------------------------------------------------------ Reiter Tabelle
+    TABLE_EXAMPLE = ("Artikel;Menge;Preis\n\u00c4pfel 1 kg;2;3,98\nMilch;6;5,94\n"
+                     "Brot;1;2,49\nK\u00e4sekuchen;1;12,90")
+
+    def build_tabelle(self, nb):
+        f = ttk.Frame(nb, padding=10)
+        nb.add(f, text="Tabelle")
+        ttk.Label(f, text="Titel (optional)").pack(anchor="w")
+        self.tab_title = tk.StringVar()
+        ttk.Entry(f, textvariable=self.tab_title).pack(fill="x")
+        ttk.Label(f, text="Inhalt: eine Zeile pro Tabellenzeile, Spalten getrennt mit Tab "
+                  "(z. B. aus Excel einfügen), ; oder |").pack(anchor="w", pady=(8, 0))
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True)
+        sb = ttk.Scrollbar(box)
+        sb.pack(side="right", fill="y")
+        self.tab_text = tk.Text(box, height=12, font=("Consolas", 11), wrap="none",
+                                yscrollcommand=sb.set, undo=True)
+        self.tab_text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.tab_text.yview)
+
+        opts = ttk.Frame(f)
+        opts.pack(fill="x", pady=(6, 0))
+        self.tab_head = tk.BooleanVar(value=True)
+        self.tab_border = tk.BooleanVar(value=True)
+        self.tab_sum = tk.BooleanVar(value=False)
+        self.tab_date = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, text="Erste Zeile = Kopfzeile", variable=self.tab_head).pack(side="left")
+        ttk.Checkbutton(opts, text="Linien", variable=self.tab_border).pack(side="left", padx=10)
+        ttk.Checkbutton(opts, text="Summe (letzte Spalte)", variable=self.tab_sum).pack(side="left")
+        ttk.Checkbutton(opts, text="Datum", variable=self.tab_date).pack(side="left", padx=10)
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=6)
+        ttk.Label(row, text="Trennzeichen").pack(side="left")
+        self.tab_delim = tk.StringVar(value="Automatisch")
+        ttk.Combobox(row, textvariable=self.tab_delim, state="readonly", width=14,
+                     values=["Automatisch", "Tab", "Semikolon ;", "Strich |"]).pack(side="left", padx=6)
+        ttk.Button(row, text="Beispiel einfügen", command=self.table_example).pack(side="left")
+        ttk.Button(f, text="Drucken", command=self.print_tabelle).pack(fill="x", ipady=6)
+
+    def table_example(self):
+        self.tab_text.delete("1.0", "end")
+        self.tab_text.insert("1.0", self.TABLE_EXAMPLE)
+        self.tab_title.set("Einkauf")
+
+    def print_tabelle(self):
+        def make():
+            delim = {"Automatisch": "auto", "Tab": "\t", "Semikolon ;": ";",
+                     "Strich |": "|"}[self.tab_delim.get()]
+            rows = zd.parse_table(self.tab_text.get("1.0", "end"), delim)
+            return zd.build_table(self.tab_title.get(), rows, self.tab_head.get(),
+                                  self.tab_border.get(), self.tab_sum.get(), self.tab_date.get())
         self.run(make)
 
     # ------------------------------------------------------------ Reiter Scherzbon

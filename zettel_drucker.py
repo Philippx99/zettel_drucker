@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import random
+import re
 import socket
 import subprocess
 import textwrap
@@ -28,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CFG = {"ip": "127.0.0.1", "port": 9100, "cols": 42, "win": None, "box": "[ ]"}
 ESC, GS = b"\x1b", b"\x1d"
-KINDS = {"einkauf": "EINKAUF", "todo": "TO-DO", "notiz": "NOTIZ"}
+KINDS = {"einkauf": "EINKAUF", "todo": "TO-DO", "notiz": "NOTIZ", "tabelle": "TABELLE"}
 
 
 def enc(s):
@@ -42,6 +43,8 @@ def wrap(text, cols, first="", rest=""):
 
 
 def build(kind, title, text, boxes, with_date):
+    if kind == "tabelle":  # boxes bedeutet hier: erste Zeile = Kopfzeile
+        return build_table(title, text, with_date, boxes)
     cols = CFG["cols"]
     title = (title or "").strip() or KINDS.get(kind, "ZETTEL")
     b = bytearray(ESC + b"@" + ESC + b"R\x00" + ESC + b"t\x13")  # Reset, Landesschrift USA, CP858
@@ -77,6 +80,183 @@ def build(kind, title, text, boxes, with_date):
 
     b += enc("-" * cols + "\n")
     b += ESC + b"d\x03" + GS + b"VB\x00"  # vorschieben und schneiden
+    return bytes(b)
+
+
+# ------------------------------------------------------------------ Tabelle
+NUM_RE = re.compile(r"^[-+]?\d[\d.,]*\s*(\u20ac|EUR|%|kg|g|l|ml|Stk\.?)?$", re.I)
+
+
+def build_table(title, text, with_date, header=True):
+    """Tabelle: Spalten mit ; | oder Tab trennen, eine Zeile = eine Tabellenzeile."""
+    cols = CFG["cols"]
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        raise ValueError("Bitte zuerst etwas eintragen.")
+    sep = ("\t" if any("\t" in l for l in lines) else
+           ";" if any(";" in l for l in lines) else
+           "|" if any("|" in l for l in lines) else None)
+    if sep is None:
+        raise ValueError("Bitte die Spalten mit ; (Semikolon), | oder Tab trennen.")
+    rows = [[c.strip() for c in l.split(sep)] for l in lines]
+    n = max(len(r) for r in rows)
+    rows = [r + [""] * (n - len(r)) for r in rows]
+
+    gap = 2
+    avail = cols - gap * (n - 1)
+    if avail < n * 3:
+        raise ValueError("Zu viele Spalten fuer den Bon.")
+    widths = [max(1, max(len(r[i]) for r in rows)) for i in range(n)]
+    while sum(widths) > avail:
+        i = max(range(n), key=lambda k: widths[k])
+        if widths[i] <= 3:
+            raise ValueError("Zu viele Spalten fuer den Bon.")
+        widths[i] -= 1
+
+    body = rows[1:] if header and len(rows) > 1 else rows
+    right = []
+    for i in range(n):
+        vals = [r[i] for r in body if r[i]]
+        right.append(bool(vals) and all(NUM_RE.match(v) for v in vals))
+
+    def render(row):
+        cells = [textwrap.wrap(c, widths[i], break_long_words=True) or [""]
+                 for i, c in enumerate(row)]
+        out = []
+        for k in range(max(len(c) for c in cells)):
+            parts = []
+            for i in range(n):
+                t = cells[i][k] if k < len(cells[i]) else ""
+                parts.append(t.rjust(widths[i]) if right[i] else t.ljust(widths[i]))
+            out.append((" " * gap).join(parts).rstrip())
+        return out
+
+    title = (title or "").strip() or KINDS["tabelle"]
+    b = bytearray(ESC + b"@" + ESC + b"R\x00" + ESC + b"t\x13")
+    b += ESC + b"a\x01" + GS + b"!\x11" + ESC + b"E\x01"
+    for line in textwrap.wrap(title, cols // 2) or [""]:
+        b += enc(line) + b"\n"
+    b += GS + b"!\x00" + ESC + b"E\x00"
+    if with_date:
+        b += enc(time.strftime("%d.%m.%Y  %H:%M") + "\n")
+    b += ESC + b"a\x00" + enc("-" * cols + "\n")
+    if header and len(rows) > 1:
+        b += ESC + b"E\x01"
+        for line in render(rows[0]):
+            b += enc(line) + b"\n"
+        b += ESC + b"E\x00" + enc("-" * cols + "\n")
+    for r in body:
+        for line in render(r):
+            b += enc(line) + b"\n"
+    b += enc("-" * cols + "\n")
+    b += ESC + b"d\x03" + GS + b"VB\x00"
+    return bytes(b)
+
+
+# ------------------------------------------------------------------ Tabelle
+def parse_table(text, delim="auto"):
+    """Text -> Liste von Zeilen (Liste von Zellen). Trenner: Tab, ; oder | (auto) oder fest."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        raise ValueError("Bitte zuerst eine Tabelle eintragen.")
+    if delim == "auto":
+        joined = "\n".join(lines)
+        delim = "\t" if "\t" in joined else ";" if ";" in joined else "|" if "|" in joined else None
+    rows = []
+    for l in lines:
+        parts = l.split(delim) if delim else re.split(r"\s{2,}", l.strip())
+        rows.append([c.strip() for c in parts])
+    n = max(len(r) for r in rows)
+    return [r + [""] * (n - len(r)) for r in rows]
+
+
+def num(s):
+    """'3,98 EUR' / '1.234,50' / '2.5' -> float, sonst None."""
+    t = s.replace("\u20ac", "").replace("EUR", "").strip()
+    if not t:
+        return None
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def fmt_num(x):
+    return f"{x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def build_table(title, rows, header=True, border=True, total=False, with_date=True):
+    cols = CFG["cols"]
+    n = len(rows[0])
+    head, body = (rows[0], rows[1:]) if header and len(rows) > 1 else (None, rows)
+
+    numeric = []
+    for i in range(n):
+        vals = [r[i] for r in body if r[i] != ""]
+        numeric.append(bool(vals) and all(num(v) is not None for v in vals))
+
+    sum_row = None
+    if total:
+        if not numeric[-1]:
+            raise ValueError("Für die Summenzeile muss die letzte Spalte Zahlen enthalten.")
+        s = sum(num(r[-1]) or 0 for r in body)
+        sum_row = (["SUMME"] + [""] * (n - 2) + [fmt_num(s)]) if n > 1 else [fmt_num(s)]
+
+    sep = " \u2502 " if border else "  "
+    allrows = ([head] if head else []) + body + ([sum_row] if sum_row else [])
+    avail = cols - len(sep) * (n - 1)
+    if avail < 3 * n:
+        raise ValueError("Zu viele Spalten für die Papierbreite.")
+    w = [max(1, max(len(r[i]) for r in allrows)) for i in range(n)]
+    while sum(w) > avail:
+        w[w.index(max(w))] -= 1
+    width = sum(w) + len(sep) * (n - 1)
+    hline = ("\u2500" if border else "-") * width
+
+    def render(cells):
+        wrapped = [textwrap.wrap(c, w[i]) or [""] for i, c in enumerate(cells)]
+        out = []
+        for k in range(max(len(x) for x in wrapped)):
+            parts = []
+            for i in range(n):
+                t = wrapped[i][k] if k < len(wrapped[i]) else ""
+                parts.append(t.rjust(w[i]) if numeric[i] else t.ljust(w[i]))
+            out.append(sep.join(parts).rstrip())
+        return out
+
+    b = bytearray(ESC + b"@" + ESC + b"R\x00" + ESC + b"t\x13")
+    title = (title or "").strip()
+    if title:
+        b += ESC + b"a\x01" + GS + b"!\x11" + ESC + b"E\x01"
+        for line in textwrap.wrap(title, cols // 2) or [""]:
+            b += enc(line) + b"\n"
+        b += GS + b"!\x00" + ESC + b"E\x00"
+    if with_date:
+        b += ESC + b"a\x01" + enc(time.strftime("%d.%m.%Y  %H:%M") + "\n")
+    b += ESC + b"a\x00"
+
+    if border:
+        b += enc(hline + "\n")
+    if head:
+        b += ESC + b"E\x01"
+        for line in render(head):
+            b += enc(line) + b"\n"
+        b += ESC + b"E\x00"
+        mid = ("\u2500\u253c\u2500").join("\u2500" * x for x in w) if border else hline
+        b += enc(mid + "\n")
+    for r in body:
+        for line in render(r):
+            b += enc(line) + b"\n"
+    if sum_row:
+        b += enc(hline + "\n") + ESC + b"E\x01"
+        for line in render(sum_row):
+            b += enc(line) + b"\n"
+        b += ESC + b"E\x00"
+    if border:
+        b += enc(hline + "\n")
+    b += ESC + b"d\x03" + GS + b"VB\x00"
     return bytes(b)
 
 
@@ -225,21 +405,25 @@ button{margin-top:16px;width:100%;padding:14px;font-size:17px;border:0;border-ra
 <h1>Zettel-Drucker</h1>
 <label for="kind">Art</label>
 <select id="kind"><option value="einkauf">Einkaufsliste</option>
-<option value="todo">To-do (zum Abhaken)</option><option value="notiz">Notiz</option></select>
+<option value="todo">To-do (zum Abhaken)</option><option value="notiz">Notiz</option>
+<option value="tabelle">Tabelle</option></select>
 <label for="title">Titel (optional)</label>
 <input type="text" id="title" placeholder="EINKAUF">
 <label for="text">Inhalt</label>
 <textarea id="text" placeholder="Obst:&#10;Äpfel&#10;Bananen&#10;&#10;Getränke:&#10;Milch&#10;Mineralwasser"></textarea>
-<div class="row"><label><input type="checkbox" id="boxes" checked> Kästchen [ ]</label>
+<div class="row"><label><input type="checkbox" id="boxes" checked> <span id="boxlbl">Kästchen [ ]</span></label>
 <label><input type="checkbox" id="date" checked> Datum</label></div>
 <button id="btn">Drucken</button><div id="status"></div>
 <div class="hint"><a href="/scherzbon" style="color:#8ab4f8">Scherzbon-Generator &rarr;</a></div>
 <div class="hint">Eine Zeile = ein Eintrag. Zeilen mit <b>:</b> am Ende oder mit <b>#</b> am
-Anfang sind Überschriften. Leere Zeile = Abstand.<br>Drucker: __PRINTER__</div>
+Anfang sind Überschriften. Leere Zeile = Abstand. <b>Tabelle:</b> Spalten mit <b>;</b> trennen.<br>Drucker: __PRINTER__</div>
 </div><script>
-const K={einkauf:["EINKAUF",true],todo:["TO-DO",true],notiz:["NOTIZ",false]};
+const K={einkauf:["EINKAUF",true],todo:["TO-DO",true],notiz:["NOTIZ",false],tabelle:["TABELLE",true]};
 const $=id=>document.getElementById(id);
-$("kind").onchange=()=>{$("boxes").checked=K[$("kind").value][1];$("title").placeholder=K[$("kind").value][0];};
+const NL=String.fromCharCode(10),DEF=$("text").placeholder;
+const EX={tabelle:"Artikel;Menge;Preis"+NL+"Äpfel;3;2,50 €"+NL+"Milch;1;1,19 €"};
+$("kind").onchange=()=>{const k=$("kind").value;$("boxes").checked=K[k][1];$("title").placeholder=K[k][0];
+ $("boxlbl").textContent=k==="tabelle"?"Erste Zeile = Kopfzeile":"Kästchen [ ]";$("text").placeholder=EX[k]||DEF;};
 $("btn").onclick=async()=>{
  const st=$("status");st.className="";st.textContent="Sende ...";
  try{
