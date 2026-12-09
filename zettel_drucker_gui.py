@@ -453,6 +453,10 @@ class App(tk.Tk):
 
         opts = ttk.Frame(f)
         opts.pack(fill="x", pady=(6, 0))
+        opts_primary = ttk.Frame(opts)
+        opts_primary.pack(fill="x")
+        opts_secondary = ttk.Frame(opts)
+        opts_secondary.pack(fill="x")
         self.tab_head = tk.BooleanVar(value=True)
         self.tab_border = tk.BooleanVar(value=True)
         self.tab_row_lines = tk.BooleanVar(value=False)
@@ -461,16 +465,21 @@ class App(tk.Tk):
         for option in (self.tab_head, self.tab_border, self.tab_row_lines,
                        self.tab_sum, self.tab_date):
             option.trace_add("write", lambda *_: self.update_estimate())
-        self.localize(ttk.Checkbutton(opts, text="Erste Zeile = Kopfzeile", variable=self.tab_head),
+        self.localize(ttk.Checkbutton(
+            opts_primary, text="Erste Zeile = Kopfzeile", variable=self.tab_head),
                       "Erste Zeile = Kopfzeile").pack(side="left")
-        self.localize(ttk.Checkbutton(opts, text="Linien", variable=self.tab_border),
+        self.localize(ttk.Checkbutton(opts_primary, text="Linien", variable=self.tab_border),
                       "Linien").pack(side="left", padx=10)
-        self.localize(ttk.Checkbutton(opts, text="Linien zwischen Zeilen", variable=self.tab_row_lines),
+        self.localize(ttk.Checkbutton(
+            opts_primary, text="Linien zwischen Zeilen", variable=self.tab_row_lines),
                       "Linien zwischen Zeilen").pack(side="left", padx=10)
-        self.localize(ttk.Checkbutton(opts, text="Summe (letzte Spalte)", variable=self.tab_sum),
+        self.localize(ttk.Checkbutton(
+            opts_secondary, text="Summe (letzte Spalte)", variable=self.tab_sum),
                       "Summe (letzte Spalte)").pack(side="left")
-        self.localize(ttk.Checkbutton(opts, text="Datum", variable=self.tab_date),
-                      "Datum").pack(side="left", padx=10)
+        self.cb_tab_date = self.localize(
+            ttk.Checkbutton(opts_secondary, text="Datum", variable=self.tab_date),
+            "Datum")
+        self.cb_tab_date.pack(side="left", padx=10)
         row = ttk.Frame(f)
         row.pack(fill="x", pady=6)
         self.localize(ttk.Label(row, text="Trennzeichen"), "Trennzeichen").pack(side="left")
