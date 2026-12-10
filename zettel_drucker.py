@@ -14,7 +14,7 @@ Mit dem Drucker per USB an diesem Windows-PC (Name wie in "Drucker & Scanner"):
     python zettel_drucker.py --list-printers
     python zettel_drucker.py --windows-printer "EPSON TM-T70II Receipt"
 
-Oeffnen:  http://localhost:8000   (von anderen PCs/Handy: http://<PC-IP>:8000)
+Oeffnen:  http://127.0.0.1:8000  (nur auf diesem PC erreichbar)
 """
 import argparse
 import json
@@ -25,17 +25,28 @@ import socket
 import subprocess
 import textwrap
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 CFG = {"ip": "127.0.0.1", "port": 9100, "cols": 42, "win": None, "box": "[ ]"}
 ESC, GS = b"\x1b", b"\x1d"
 KINDS = {"einkauf": "EINKAUF", "todo": "TO-DO", "notiz": "NOTIZ", "tabelle": "TABELLE"}
+MAX_HTTP_BODY_BYTES = 128_000
+MAX_TABLE_CHARS = 100_000
+MAX_TABLE_ROWS = 500
+MAX_TABLE_COLUMNS = 28
+MAX_TABLE_CELLS = 10_000
 
 
 def enc(s):
-    """Text -> CP858. Zeichen, die dort fehlen (z. B. das Ohm-Zeichen), kommen kurz aus CP437."""
+    """Encode printable text; strip control characters that could become printer commands."""
     out = bytearray()
     for ch in s:
+        if ch == "\t":
+            ch = " "
+        elif ch != "\n" and unicodedata.category(ch) == "Cc":
+            continue
         try:
             out += ch.encode("cp858")
         except UnicodeEncodeError:
@@ -100,17 +111,25 @@ NUM_RE = re.compile(r"^[-+]?\d[\d.,]*\s*(\u20ac|EUR|%|kg|g|l|ml|Stk\.?)?$", re.I
 # ------------------------------------------------------------------ Tabelle
 def parse_table(text, delim="auto"):
     """Text -> Liste von Zeilen (Liste von Zellen). Trenner: Tab, ; oder | (auto) oder fest."""
+    if len(text) > MAX_TABLE_CHARS:
+        raise ValueError("Tabelle überschreitet die zulässige Größe.")
     lines = [l for l in text.splitlines() if l.strip()]
     if not lines:
         raise ValueError("Bitte zuerst eine Tabelle eintragen.")
+    if len(lines) > MAX_TABLE_ROWS:
+        raise ValueError("Tabelle überschreitet die zulässige Größe.")
     if delim == "auto":
         joined = "\n".join(lines)
         delim = "\t" if "\t" in joined else ";" if ";" in joined else "|" if "|" in joined else None
     rows = []
     for l in lines:
         parts = l.split(delim) if delim else re.split(r"\s{2,}", l.strip())
+        if len(parts) > MAX_TABLE_COLUMNS:
+            raise ValueError("Tabelle überschreitet die zulässige Größe.")
         rows.append([c.strip() for c in parts])
     n = max(len(r) for r in rows)
+    if len(rows) * n > MAX_TABLE_CELLS:
+        raise ValueError("Tabelle überschreitet die zulässige Größe.")
     return [r + [""] * (n - len(r)) for r in rows]
 
 
@@ -528,6 +547,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def valid_local_request(self, require_origin=False):
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlsplit("//" + host_header)
+            if (host.hostname not in ("localhost", "127.0.0.1") or host.path
+                    or host.query or host.fragment or host.username or host.password):
+                return False
+            if (80 if host.port is None else host.port) != self.server.server_port:
+                return False
+            origin_header = self.headers.get("Origin")
+            if not origin_header:
+                return not require_origin
+            origin = urlsplit(origin_header)
+            return (origin.scheme == "http" and origin.netloc.lower() == host_header.lower()
+                    and origin.hostname in ("localhost", "127.0.0.1") and not origin.path
+                    and not origin.query and not origin.fragment
+                    and not origin.username and not origin.password)
+        except ValueError:
+            return False
+
     def reply(self, code, body, ctype):
         data = body.encode("utf-8")
         self.send_response(code)
@@ -537,6 +576,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if not self.valid_local_request():
+            return self.reply(403, "Forbidden", "text/plain")
         if self.path.startswith("/scherzbon"):
             page = PAGE2.replace("__PRINTER__", target()).replace(
                 "__MENU__", json.dumps(PRANK_MENU, ensure_ascii=False))
@@ -547,19 +588,59 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in ("/print", "/scherzbon"):
             return self.reply(404, "{}", "application/json")
+        if not self.valid_local_request(require_origin=True):
+            return self.reply(403, '{"ok":false,"msg":"Forbidden"}', "application/json")
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            return self.reply(415, '{"ok":false,"msg":"Expected application/json"}',
+                              "application/json")
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            d = json.loads(self.rfile.read(n) or b"{}")
+            length = self.headers.get("Content-Length")
+            if length is None:
+                return self.reply(411, '{"ok":false,"msg":"Content-Length required"}',
+                                  "application/json")
+            n = int(length)
+            if n < 0:
+                return self.reply(400, '{"ok":false,"msg":"Invalid Content-Length"}',
+                                  "application/json")
+            if n > MAX_HTTP_BODY_BYTES:
+                return self.reply(413, '{"ok":false,"msg":"Request too large"}',
+                                  "application/json")
+            body = self.rfile.read(n)
+            if len(body) != n:
+                return self.reply(400, '{"ok":false,"msg":"Incomplete request"}',
+                                  "application/json")
+            d = json.loads(body)
+            if not isinstance(d, dict):
+                raise ValueError("Request must be a JSON object.")
             if self.path == "/scherzbon":
                 qty = d.get("qty") or []
-                if not any(int(q or 0) > 0 for q in qty):
+                if not isinstance(qty, list) or len(qty) != len(FLAT):
+                    raise ValueError("Ungültige Artikelauswahl.")
+                if any(type(q) is not int for q in qty):
+                    raise ValueError("Ungültige Artikelauswahl.")
+                quantities = qty
+                if any(q < 0 or q > 20 for q in quantities):
+                    raise ValueError("Ungültige Artikelmenge.")
+                if not any(quantities):
                     raise ValueError("Bitte zuerst etwas auswählen.")
-                send(build_prank(qty, d.get("pay", "karte"), int(d.get("place", -1)), d.get("dt", "")))
+                pay = d.get("pay", "karte")
+                place = d.get("place", -1)
+                dt = d.get("dt", "")
+                if (pay not in ("karte", "bar") or type(place) is not int
+                        or not isinstance(dt, str)):
+                    raise ValueError("Ungültige Druckdaten.")
+                send(build_prank(quantities, pay, place, dt))
                 return self.reply(200, json.dumps({"ok": True, "msg": "Gedruckt."}),
                                   "application/json")
-            if not str(d.get("text", "")).strip():
+            text = d.get("text", "")
+            if not isinstance(text, str) or not text.strip():
                 raise ValueError("Bitte zuerst etwas eintragen.")
-            send(build(d.get("kind", "notiz"), d.get("title", ""), d.get("text", ""),
+            title = d.get("title", "")
+            kind = d.get("kind", "notiz")
+            if not isinstance(title, str) or not isinstance(kind, str) or kind not in KINDS:
+                raise ValueError("Ungültige Druckdaten.")
+            send(build(kind, title, text,
                        bool(d.get("boxes")), bool(d.get("date"))))
             out = {"ok": True, "msg": "Gedruckt."}
         except ValueError as e:
@@ -590,8 +671,8 @@ def main():
         print(r.stdout.strip() or r.stderr.strip() or "Keine Drucker gefunden")
         return
     CFG.update(ip=a.printer_ip, port=a.printer_port, cols=a.cols, win=a.windows_printer, box=a.box)
-    srv = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
-    print(f"Zettel-Drucker laeuft: http://localhost:{a.port}")
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    print(f"Zettel-Drucker laeuft: http://127.0.0.1:{a.port} (nur lokal erreichbar)")
     print(f"Drucker: {target()}   (Beenden mit Strg+C)")
     try:
         srv.serve_forever()

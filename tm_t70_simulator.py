@@ -7,22 +7,25 @@ Epson TM-T70 Simulator
                    /cgi-bin/epos/service.cgi  (z. B. fuer Odoo POS)
 
 Start:   python tm_t70_simulator.py --demo
-Ansicht: http://localhost:8080
-Fuer Odoo (erwartet Port 80):  python tm_t70_simulator.py --http-port 80
+Ansicht: http://127.0.0.1:8080 (nur lokal erreichbar)
+ePOS lokal auf Port 80:  python tm_t70_simulator.py --http-port 80
 """
 import argparse
 import base64
+import binascii
 import html
 import os
 import socket
 import socketserver
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 COLS = 42
 DEFAULT_CP = "cp858"
@@ -33,9 +36,23 @@ KEY_FILE = os.path.join(CERT_DIR, "sim_key.pem")
 CODEPAGES = {0: "cp437", 2: "cp850", 3: "cp860", 4: "cp863", 5: "cp865",
              16: "cp1252", 17: "cp866", 18: "cp852", 19: "cp858"}
 LOCK = threading.Lock()
+STORAGE_LOCK = threading.Lock()
+PERSIST_LOCK = threading.Lock()
 RECEIPTS = []
 EVENTS = []
 COUNTER = 0
+STORAGE_READY = False
+MAX_SAVED_RECEIPTS = 50
+MAX_SAVED_RECEIPT_BYTES = 500_000
+MAX_RECEIPT_ITEMS = 10_000
+MAX_RECEIPT_CHARS = 100_000
+MAX_RECEIPT_IMAGE_PIXELS = 4_000_000
+MAX_HTTP_BODY_BYTES = 1_000_000
+MAX_EPOS_ELEMENTS = 10_000
+MAX_FEED_LINES = 1_000
+MAX_ESC_COMMAND_BYTES = 65_540
+MAX_IMAGE_DIMENSION = 4_096
+MAX_IMAGE_PIXELS = 4_000_000
 
 
 def log(msg):
@@ -46,10 +63,69 @@ def log(msg):
         del EVENTS[:-100]
 
 
+def set_private_permissions(path, directory=False):
+    if os.name == "nt":
+        username = os.environ.get("USERNAME")
+        if not username:
+            raise OSError("Cannot determine the current Windows user for private file permissions.")
+        domain = os.environ.get("USERDOMAIN")
+        principal = f"{domain}\\{username}" if domain else username
+        inheritable = ":(OI)(CI)F" if directory else ":F"
+        grants = [f"{principal}{inheritable}"]
+        grants.extend(f"{sid}{inheritable}" for sid in ("*S-1-5-18", "*S-1-5-32-544"))
+        args = ["icacls", path, "/inheritance:r"]
+        for grant in grants:
+            args.extend(("/grant:r", grant))
+        try:
+            subprocess.run(args, check=True, capture_output=True, text=True)
+        except (OSError, subprocess.CalledProcessError) as ex:
+            raise OSError(f"Could not restrict permissions for {path}: {ex}") from ex
+    else:
+        os.chmod(path, 0o700 if directory else 0o600)
+
+
+def ensure_private_directory(path):
+    if os.path.islink(path):
+        raise OSError(f"Refusing to use a symbolic-link storage directory: {path}")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if not os.path.isdir(path):
+        raise OSError(f"Storage path is not a directory: {path}")
+    set_private_permissions(path, directory=True)
+
+
+def prepare_storage():
+    global STORAGE_READY
+    with STORAGE_LOCK:
+        if STORAGE_READY:
+            return
+        ensure_private_directory(CERT_DIR)
+        ensure_private_directory(OUTDIR)
+        files = []
+        with os.scandir(OUTDIR) as entries:
+            for entry in entries:
+                if (entry.name.startswith("bon_") and entry.name.endswith(".txt")
+                        and entry.is_file(follow_symlinks=False)):
+                    if entry.stat(follow_symlinks=False).st_size > MAX_SAVED_RECEIPT_BYTES:
+                        os.remove(entry.path)
+                        continue
+                    set_private_permissions(entry.path)
+                    files.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.path))
+        files.sort()
+        for _, path in files[:-MAX_SAVED_RECEIPTS]:
+            os.remove(path)
+        STORAGE_READY = True
+
+
 # ---------------------------------------------------------------- PNG helper
 def png_data_uri(width, height, data, bpr=None):
     """1-Bit-Raster (1 = schwarz, MSB zuerst) -> PNG-Data-URI."""
-    bpr = bpr or (width + 7) // 8
+    if (width <= 0 or height <= 0 or width > MAX_IMAGE_DIMENSION
+            or height > MAX_IMAGE_DIMENSION or width * height > MAX_IMAGE_PIXELS):
+        raise ValueError("Image dimensions exceed the simulator limit.")
+    min_bpr = (width + 7) // 8
+    bpr = min_bpr if bpr is None else bpr
+    if bpr != min_bpr or len(data) < bpr * height:
+        raise ValueError("Image data does not match its dimensions.")
     raw = bytearray()
     for y in range(height):
         row = data[y * bpr:(y + 1) * bpr].ljust(bpr, b"\x00")
@@ -71,6 +147,8 @@ class Builder:
     def __init__(self):
         self.items = []
         self.cur = []
+        self.total_chars = 0
+        self.total_image_pixels = 0
         self.reset()
 
     def reset(self):
@@ -79,9 +157,14 @@ class Builder:
 
     def text(self, s):
         if s:
+            if self.total_chars + len(s) > MAX_RECEIPT_CHARS:
+                raise ValueError("Receipt text exceeds the simulator limit.")
+            self.total_chars += len(s)
             self.cur.append((s, self.bold, self.w, self.h, self.ul))
 
     def newline(self):
+        if len(self.items) >= MAX_RECEIPT_ITEMS:
+            raise ValueError("Receipt contains too many elements.")
         self.items.append(("line", self.align, self.cur))
         self.cur = []
 
@@ -91,7 +174,24 @@ class Builder:
 
     def add(self, item):
         self.flush_line()
+        if len(self.items) >= MAX_RECEIPT_ITEMS:
+            raise ValueError("Receipt contains too many elements.")
+        if item[0] == "note":
+            if self.total_chars + len(item[1]) > MAX_RECEIPT_CHARS:
+                raise ValueError("Receipt text exceeds the simulator limit.")
+            self.total_chars += len(item[1])
         self.items.append(item)
+
+    def add_image(self, width, height, data, bpr=None):
+        if (width <= 0 or height <= 0 or width > MAX_IMAGE_DIMENSION
+                or height > MAX_IMAGE_DIMENSION):
+            raise ValueError("Image dimensions exceed the simulator limit.")
+        pixels = width * height
+        if self.total_image_pixels + pixels > MAX_RECEIPT_IMAGE_PIXELS:
+            raise ValueError("Receipt image data exceeds the simulator limit.")
+        uri = png_data_uri(width, height, data, bpr)
+        self.add(("image", uri, width, height))
+        self.total_image_pixels += pixels
 
     def take(self):
         self.flush_line()
@@ -101,6 +201,8 @@ class Builder:
             items.pop()
         while items and empty(items[0]):
             items.pop(0)
+        self.total_chars = 0
+        self.total_image_pixels = 0
         return items
 
 
@@ -128,13 +230,25 @@ def store_receipt(items, source):
         n = COUNTER
         RECEIPTS.append({"n": n, "time": time.strftime("%d.%m.%Y %H:%M:%S"),
                          "source": source, "items": items})
-        del RECEIPTS[:-50]
+        del RECEIPTS[:-MAX_SAVED_RECEIPTS]
     log(f"Bon #{n} von {source} empfangen")
     try:
-        os.makedirs(OUTDIR, exist_ok=True)
-        with open(os.path.join(OUTDIR, f"bon_{n:04d}.txt"), "w", encoding="utf-8") as f:
-            f.write(to_text(items))
-    except OSError as ex:
+        with PERSIST_LOCK:
+            prepare_storage()
+            with os.scandir(OUTDIR) as entries:
+                files = sorted(
+                    (entry.stat(follow_symlinks=False).st_mtime_ns, entry.path)
+                    for entry in entries
+                    if (entry.name.startswith("bon_") and entry.name.endswith(".txt")
+                        and entry.is_file(follow_symlinks=False)))
+            for _, path in files[:max(0, len(files) - MAX_SAVED_RECEIPTS + 1)]:
+                os.remove(path)
+            path = os.path.join(OUTDIR, f"bon_{time.time_ns()}_{n:04d}.txt")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(to_text(items))
+            set_private_permissions(path)
+    except (OSError, ValueError) as ex:
         log(f"Hinweis: Bon konnte nicht als Datei gespeichert werden ({ex})")
 
 
@@ -158,6 +272,8 @@ class EscPos:
         while self.buf:
             n = self.step()
             if n == 0:
+                if len(self.buf) > MAX_ESC_COMMAND_BYTES:
+                    raise ValueError("Incomplete ESC/POS command exceeds the simulator limit.")
                 break
             self.buf = self.buf[n:]
 
@@ -241,11 +357,12 @@ class EscPos:
                     return 0
                 bpr = b[4] + 256 * b[5]
                 h = b[6] + 256 * b[7]
+                if not bpr or not h or bpr * 8 * h > MAX_IMAGE_PIXELS:
+                    raise ValueError("Image dimensions exceed the simulator limit.")
                 total = 8 + bpr * h
                 if L < total:
                     return 0
-                if bpr * 8 * h <= 8_000_000:
-                    bd.add(("image", png_data_uri(bpr * 8, h, b[8:total], bpr), bpr * 8, h))
+                bd.add_image(bpr * 8, h, b[8:total], bpr)
                 return total
             if k == 0x6B:  # Barcode
                 if L < 3:
@@ -318,13 +435,17 @@ def tag(e):
 
 
 def epos_to_receipts(body, src):
+    if len(body) > MAX_HTTP_BODY_BYTES:
+        raise ValueError("ePOS request exceeds the simulator limit.")
     try:
         root = ET.fromstring(body)
     except ET.ParseError:
         log("ePOS-Print: XML nicht lesbar")
         return False
     bd = Builder()
-    for e in root.iter():
+    for element_count, e in enumerate(root.iter(), 1):
+        if element_count > MAX_EPOS_ELEMENTS:
+            raise ValueError("ePOS request contains too many elements.")
         t = tag(e)
         if t == "text":
             a = e.attrib
@@ -338,6 +459,8 @@ def epos_to_receipts(body, src):
                 bd.w = int(a["width"])
             if "height" in a:
                 bd.h = int(a["height"])
+            if bd.w < 1 or bd.w > 8 or bd.h < 1 or bd.h > 8:
+                raise ValueError("ePOS text size exceeds the simulator limit.")
             if e.text:
                 parts = e.text.split("\n")
                 for p in parts[:-1]:
@@ -346,7 +469,10 @@ def epos_to_receipts(body, src):
                 bd.text(parts[-1])
         elif t == "feed":
             bd.flush_line()
-            for _ in range(int(e.get("line", "1"))):
+            lines = int(e.get("line", "1"))
+            if lines < 0 or lines > MAX_FEED_LINES:
+                raise ValueError("ePOS feed exceeds the simulator limit.")
+            for _ in range(lines):
                 bd.newline()
         elif t == "cut":
             log("Papier abgeschnitten (Cutter)")
@@ -356,8 +482,17 @@ def epos_to_receipts(body, src):
             bd.add(("note", "[Kassenschublade geoeffnet]"))
         elif t == "image":
             w, h = int(e.get("width", "0")), int(e.get("height", "0"))
-            if w and h and e.text:
-                bd.add(("image", png_data_uri(w, h, base64.b64decode(e.text)), w, h))
+            if not e.text:
+                raise ValueError("ePOS image data is missing.")
+            encoded = "".join(e.text.split())
+            try:
+                image_data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as ex:
+                raise ValueError("ePOS image data is not valid base64.") from ex
+            expected_size = ((w + 7) // 8) * h
+            if len(image_data) != expected_size:
+                raise ValueError("ePOS image data does not match its dimensions.")
+            bd.add_image(w, h, image_data)
         elif t in ("barcode", "symbol"):
             bd.add(("note", f"[{t}: {(e.text or '').strip()}]"))
     store_receipt(bd.take(), src)
@@ -420,36 +555,76 @@ class Http(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def valid_local_request(self, require_origin=False):
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlsplit("//" + host_header)
+            if (host.hostname not in ("localhost", "127.0.0.1") or host.path
+                    or host.query or host.fragment or host.username or host.password):
+                return False
+            if (80 if host.port is None else host.port) != self.server.server_port:
+                return False
+            origin_header = self.headers.get("Origin")
+            if not origin_header:
+                return not require_origin
+            origin = urlsplit(origin_header)
+            return (origin.scheme in ("http", "https")
+                    and origin.netloc.lower() == host_header.lower()
+                    and origin.hostname in ("localhost", "127.0.0.1") and not origin.path
+                    and not origin.query and not origin.fragment
+                    and not origin.username and not origin.password)
+        except ValueError:
+            return False
+
     def send(self, code, body=b"", ctype="text/html; charset=utf-8", extra=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
-        self.send(204)
+        self.send(405, b"cross-origin requests are disabled", "text/plain; charset=utf-8")
 
     def do_GET(self):
+        if not self.valid_local_request():
+            return self.send(403, b"forbidden", "text/plain; charset=utf-8")
         if self.path.startswith("/cgi-bin/epos/service.cgi"):
             self.send(200, EPOS_OK.encode(), "text/xml; charset=utf-8")
         else:
             self.send(200, page().encode())
 
     def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(n) if n else b""
-        if self.path.startswith("/cgi-bin/epos/service.cgi"):
+        is_epos = self.path.startswith("/cgi-bin/epos/service.cgi")
+        if not is_epos and self.path != "/clear":
+            return self.send(404, b"not found", "text/plain; charset=utf-8")
+        if not self.valid_local_request(require_origin=self.path == "/clear"):
+            return self.send(403, b"forbidden", "text/plain; charset=utf-8")
+        try:
+            length = self.headers.get("Content-Length")
+            if length is None:
+                return self.send(411, b"Content-Length required", "text/plain; charset=utf-8")
+            n = int(length)
+            if n < 0:
+                return self.send(400, b"invalid Content-Length", "text/plain; charset=utf-8")
+            if n > MAX_HTTP_BODY_BYTES:
+                return self.send(413, b"request too large", "text/plain; charset=utf-8")
+            body = self.rfile.read(n)
+            if len(body) != n:
+                return self.send(400, b"incomplete request", "text/plain; charset=utf-8")
+        except ValueError:
+            return self.send(400, b"invalid Content-Length", "text/plain; charset=utf-8")
+        if is_epos:
             try:
-                epos_to_receipts(body, f"ePOS {self.client_address[0]}")
-            except Exception as ex:
-                log(f"Fehler bei ePOS-Anfrage: {ex!r}")
+                if not epos_to_receipts(body, f"ePOS {self.client_address[0]}"):
+                    return self.send(400, b"invalid ePOS XML", "text/plain; charset=utf-8")
+            except (ValueError, binascii.Error) as ex:
+                log(f"ePOS-Print abgelehnt: {ex}")
+                return self.send(400, b"invalid ePOS request", "text/plain; charset=utf-8")
             self.send(200, EPOS_OK.encode(), "text/xml; charset=utf-8")
         elif self.path == "/clear":
             with LOCK:
@@ -469,6 +644,9 @@ class TcpHandler(socketserver.BaseRequestHandler):
                 if not data:
                     break
                 p.feed(data)
+        except ValueError as ex:
+            log(f"TCP-Anfrage abgelehnt: {ex}")
+            return
         except OSError:
             pass
         p.end()
@@ -481,6 +659,11 @@ class TcpServer(socketserver.ThreadingTCPServer):
 
 # ---------------------------------------------------------------- HTTPS
 def ensure_cert():
+    ensure_private_directory(CERT_DIR)
+    if os.path.islink(KEY_FILE):
+        raise OSError("The simulator TLS key path must not be a symbolic link.")
+    if os.path.exists(KEY_FILE):
+        set_private_permissions(KEY_FILE)
     if os.path.exists(CERT_FILE) and os.path.exists(KEY_FILE):
         return
     try:
@@ -492,7 +675,6 @@ def ensure_cert():
         from cryptography.x509.oid import NameOID
     except ImportError:
         raise SystemExit("Fuer HTTPS bitte zuerst installieren:  pip install cryptography")
-    os.makedirs(CERT_DIR, exist_ok=True)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TM-T70 Simulator")])
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -504,10 +686,12 @@ def ensure_cert():
                 x509.DNSName("localhost"),
                 x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
             .sign(key, hashes.SHA256()))
-    with open(KEY_FILE, "wb") as f:
+    fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
         f.write(key.private_bytes(serialization.Encoding.PEM,
                                   serialization.PrivateFormat.TraditionalOpenSSL,
                                   serialization.NoEncryption()))
+    set_private_permissions(KEY_FILE)
     with open(CERT_FILE, "wb") as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))
     log(f"Selbstsigniertes Zertifikat erstellt in {CERT_DIR}")
@@ -515,7 +699,7 @@ def ensure_cert():
 
 def start_https(port):
     ensure_cert()
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Http)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Http)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(CERT_FILE, KEY_FILE)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -569,9 +753,10 @@ def main():
     COLS = a.cols
     DEFAULT_CP = a.codepage
 
-    tcp = TcpServer(("0.0.0.0", a.tcp_port), TcpHandler)
+    prepare_storage()
+    tcp = TcpServer(("127.0.0.1", a.tcp_port), TcpHandler)
     threading.Thread(target=tcp.serve_forever, daemon=True).start()
-    http = ThreadingHTTPServer(("0.0.0.0", a.http_port), Http)
+    http = ThreadingHTTPServer(("127.0.0.1", a.http_port), Http)
     log(f"ESC/POS (roh) auf Port {a.tcp_port}")
     log(f"Web-Ansicht + ePOS-Print auf http://localhost:{a.http_port}")
     if a.https_port:
