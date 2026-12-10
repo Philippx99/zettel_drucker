@@ -126,6 +126,7 @@ TEXT_EN = {
     "Für die Summenzeile muss die letzte Spalte Zahlen enthalten.":
         "The last column must contain numbers to calculate a total.",
     "Zu viele Spalten für die Papierbreite.": "Too many columns for the paper width.",
+    "Tabelle überschreitet die zulässige Größe.": "Table exceeds the allowed size.",
 }
 
 
